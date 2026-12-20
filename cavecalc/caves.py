@@ -13,6 +13,7 @@ Contains classes:
 
 import sys
 import os
+import platform
 import math
 import re
 import numpy as np
@@ -222,9 +223,12 @@ class Solution(object):
         dummy_settings = self.s.settings.copy()
         dummy_settings['phreeqc_log_file_name'] = 'log_{}_init.phr'
         dummy_simulator = Simulator(dummy_settings, self.s.id)
-        dummy_simulator.ipq_buffer(dummy_chemistry, 'Calculate init C/O concs')
-        dummy_simulator.ipq_exec()
-        
+        try:
+            dummy_simulator.ipq_buffer(dummy_chemistry, 'Calculate init C/O concs')
+            dummy_simulator.ipq_exec()
+        finally:
+            dummy_simulator.close()  # results remain in last_output
+
         if self.s.settings['init_O2'] == 0:
             self.init_O = 0
         else:
@@ -288,8 +292,11 @@ class Solution(object):
         ph_conv = [self.init_pH]
         c_conv = [self.init_C]
         
-        dummy_simulator.ipq_buffer([dummy_chemistry, dummy_gas])
-        dummy_simulator.ipq_exec()
+        try:
+            dummy_simulator.ipq_buffer([dummy_chemistry, dummy_gas])
+            dummy_simulator.ipq_exec()
+        finally:
+            dummy_simulator.close()  # results remain in last_output
         
         # note output d18O will be slightly incorrect. Limitation of PHREEQC.
         self.init_13c_aq = dummy_simulator.get('I_R(13C)')
@@ -1517,7 +1524,11 @@ class Simulator(object):
                 elif sys.platform == 'win32': # windows
                     f_name = 'IPhreeqc.dll'
                 else: # mac (presumably)
-                    f_name = 'libiphreeqc.0.dylib'
+                    if platform.machine() == 'arm64': # Apple Silicon
+                        f_name = os.path.join('phreeqc3',
+                                              'libiphreeqc-3.7.3-m1.dylib')
+                    else: # Intel
+                        f_name = 'libiphreeqc.0.dylib'
                 try:
                     self.phreeqc = phreeqc_mod.IPhreeqc(dll_path = 
                                    os.path.join(phreeqpy_path, f_name))
@@ -1552,7 +1563,31 @@ class Simulator(object):
         f = getattr(self.phreeqc,c)
         if arg: return f(arg)
         else: return f()
-    
+
+    def close(self):
+        """Release the IPhreeqc instance held by this Simulator.
+
+        phreeqpy's IPhreeqc wrapper has no __del__, so the native instance
+        (and the database loaded into it) is only freed by an explicit call
+        to destroy_iphreeqc(). Without this, every Simulator leaks its
+        instance until the process exits. Results already stored in
+        self.output / self.last_output are unaffected. Safe to call more
+        than once.
+        """
+        if not hasattr(self, 'phreeqc'):
+            return
+        ipq = self.phreeqc
+        del self.phreeqc
+        if MODE == 'phreeqpy_dll': # COM objects are released on deletion
+            ipq.destroy_iphreeqc()
+
+    def __del__(self):
+        # Backstop for code paths that don't call close() explicitly.
+        try:
+            self.close()
+        except Exception:
+            pass
+
     def ipq_buffer(self, pq_input, description=''):
         """Adds IPhreeqc input strings to the buffer.
         

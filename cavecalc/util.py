@@ -350,7 +350,7 @@ class PostProcessor(object):
         self.calculate_radiocarbon()
         self.set_none()  
         self.results_df = pd.DataFrame()
-        self.()     
+        self.CDA()
 
     
 

@@ -35,7 +35,10 @@ def run_a_model(SO):
     
     i = SO.id
     sim = ccv.Simulator(SO.dict(), i)
-    r = sim.run()
+    try:
+        r = sim.run()
+    finally:
+        sim.close()  # free the native IPhreeqc instance (see Simulator.close)
     print("Model %i complete." % i)
     del sim
     gc.collect()  # Manually trigger garbage collection to free memory
